@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>天气实验室 · Weather Lab</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="gl"></canvas>
+  <div id="flash"></div>
+
+  <div id="ui">
+    <header id="brand">
+      <h1>天气实验室</h1>
+      <p>Weather Lab · 用 Three.js 演示大气物理</p>
+    </header>
+
+    <div id="toolbar">
+      <button id="btn-labels" class="tool active" title="显示/隐藏场景标注">标注</button>
+      <button id="btn-speed" class="tool" title="模拟速度">×1</button>
+      <button id="btn-pause" class="tool" title="暂停/继续">⏸</button>
+      <button id="btn-reset" class="tool" title="重置当前场景">↺</button>
+    </div>
+
+    <aside id="panel">
+      <h2 id="panel-title"></h2>
+      <p id="panel-sub"></p>
+      <ol id="panel-steps"></ol>
+      <p id="panel-note"></p>
+    </aside>
+
+    <div id="hud">
+      <span id="hud-label"></span>
+      <div id="hud-bar"><div id="hud-fill"></div></div>
+      <span id="hud-text"></span>
+    </div>
+
+    <nav id="tabs"></nav>
+
+    <div id="credit">教学演示 · 尺寸与时间比例经夸大处理 · 鼠标拖拽旋转 / 滚轮缩放</div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

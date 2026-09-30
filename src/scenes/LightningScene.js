@@ -3,7 +3,26 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { SceneBase } from './SceneBase.js';
-import { makeSky, softTexture, puffTexture, glyphTexture, rand, clamp01 } from '../utils.js';
+import { makeSky, softTexture, glyphTexture, rand, clamp01 } from '../utils.js';
+import { VolumeCloud } from '../lib/volume.js';
+import { frame, polyline, label, C } from '../lib/chart.js';
+
+const CB_GLSL = /* glsl */ `
+  float density(vec3 p) {
+    float y = p.y;
+    float r = length(p.xz * vec2(1.0, 1.15));
+    float R = 12.0 + 1.5 * sin(y * 0.25) - 2.5 * smoothstep(30.0, 38.0, y);
+    float tower = smoothstep(R, R - 4.0, r) * smoothstep(15.0, 16.2, y) * (1.0 - smoothstep(36.0, 40.0, y));
+    float anvil = smoothstep(35.0, 38.0, y) * (1.0 - smoothstep(41.5, 44.0, y + r * 0.03))
+                * smoothstep(27.0, 17.0, length((p.xz - vec2(5.0, 0.0)) * vec2(0.85, 1.3)));
+    float d = max(tower, anvil);
+    if (d < 0.01) return 0.0;
+    float n = shapeNoise(p * 0.06 + vec3(0.0, -uTime * 0.02, 0.0));
+    float dn = detailNoise(p * 0.17 + vec3(0.0, -uTime * 0.05, 0.0));
+    float c = saturate(remap(n, 1.0 - d * 0.85, 1.0, 0.0, 1.0));
+    return clamp((c - dn * 0.3 * (1.0 - c)) * 2.4, 0.0, 3.0);
+  }
+`;
 
 const GRAUPEL_N = 90;   // 霰粒(下沉、带负电)
 const ICE_N = 140;      // 冰晶(上升、带正电)
@@ -14,15 +33,37 @@ export default class LightningScene extends SceneBase {
   static info = {
     title: '雷电的形成',
     subtitle: '起电 · 电荷分离 · 击穿放电',
-    steps: [
-      '积雨云内强烈的升降气流让上升的冰晶与下沉的霰粒不断碰撞，摩擦转移电荷',
-      '轻的冰晶带正电被抬向云顶，重的霰粒带负电沉向云底——电荷分离形成"云内电池"',
-      '云底负电荷在地面感应出正电荷，云地间电场可达数十万 V/m',
-      '空气被击穿：梯级先导以约 50 m 一跳向下开辟电离通道',
-      '先导接地瞬间，回击电流(可达数万安培)沿通道冲上，通道温度骤升至 ~30000 ℃，空气爆炸式膨胀发出雷声',
-    ],
-    note: '一次闪电常包含多次回击，这就是闪电"频闪"的原因。演示中先导速度被大幅放慢以便观察。',
+    note: '闪电通道温度可达 30000 ℃，是太阳表面的 5 倍；空气受热瞬间膨胀产生冲击波，就是雷声。光速远大于声速，看到闪电后数秒数再除以 3，约等于闪电离你的公里数。演示中先导速度被大幅放慢。',
   };
+  static chart = { title: '云底电场强度', h: 150 };
+  static stages = [
+    {
+      title: '冰晶与霰粒碰撞起电',
+      text: '积雨云内上升气流可达每秒数十米。在 −10 ~ −20 ℃ 的区域，被托起的小冰晶与下沉的软雹(霰粒)不断碰撞，碰撞时电荷发生转移：冰晶多带正电，霰粒多带负电(非感应起电机制)。',
+      cam: [16, 26, 34], target: [0, 26, 0], dur: 12,
+    },
+    {
+      title: '电荷分离：云内"电池"',
+      text: '轻的冰晶被上升气流送到云顶，重的霰粒沉在云的中下部，于是云顶为正电荷区、云中下部为负电荷区——一朵积雨云就像一块巨大的电池，电荷量可达数十库仑。',
+      cam: [30, 26, 58], target: [0, 24, 0], dur: 12,
+    },
+    {
+      title: '地面感应 · 电场增强',
+      text: '云底的负电荷在地面感应出正电荷，高耸的树木、建筑物尖端电荷更集中。云地之间的电场不断增强，达到每米数十万伏。云内也会先发生很多次"云闪"，把云层从内部照亮。',
+      cam: [34, 12, 60], target: [0, 12, 0], dur: 12,
+    },
+    {
+      title: '梯级先导向下开路',
+      text: '当局部电场足以电离空气，一条微弱的"梯级先导"从云底出发，以每步约 50 m、每秒约 20 万米的速度曲折分叉地向下摸索，同时地面尖端也向上伸出迎面先导。',
+      cam: [24, 12, 50], target: [0, 10, 0], dur: 10,
+    },
+    {
+      title: '回击：闪电与雷声',
+      text: '先导与迎面先导相接的瞬间，通道接通，巨大的回击电流(约 3 万安培)从地面沿通道冲回云中，这就是我们看到的耀眼闪电。一次闪电常有 3–4 次回击，所以看上去会"闪烁"。',
+      cam: [26, 18, 62], target: [0, 16, 0], dur: 10,
+    },
+  ];
+
 
   constructor(renderer) {
     super(renderer);
@@ -45,36 +86,16 @@ export default class LightningScene extends SceneBase {
     ground.rotation.x = -Math.PI / 2;
     s.add(ground);
 
-    // ---- cumulonimbus: column + anvil ----
-    const PUFF_N = 400;
-    this.puffs = this.addPoints(PUFF_N, puffTexture());
-    const cBot = new THREE.Color(0x232c3a), cMid = new THREE.Color(0x46586e), cTop = new THREE.Color(0xa9bacc);
-    this.pd = [];
-    for (let i = 0; i < PUFF_N; i++) {
-      let x, y, z, size;
-      if (i < 270) { // column, 15..38
-        y = 15 + Math.pow(Math.random(), 0.9) * 23;
-        const rr = Math.pow(Math.random(), 0.5) * (9.5 - (y - 15) * 0.06);
-        const a = rand(0, Math.PI * 2);
-        x = Math.cos(a) * rr; z = Math.sin(a) * rr * 0.85;
-        size = rand(3, 6);
-      } else { // anvil, 37..43
-        y = 37 + Math.random() * 6;
-        const rr = Math.pow(Math.random(), 0.55) * 24;
-        const a = rand(0, Math.PI * 2);
-        x = Math.cos(a) * rr; z = Math.sin(a) * rr * 0.7;
-        size = rand(4.5, 8);
-      }
-      const f = clamp01((y - 15) / 28);
-      const col = f < 0.5 ? cBot.clone().lerp(cMid, f * 2) : cMid.clone().lerp(cTop, (f - 0.5) * 2);
-      this.pd.push({ x, y, z, size, col, rot: rand(0, Math.PI * 2), phase: rand(0, Math.PI * 2) });
-    }
-    this.pd.sort((a, b) => a.y - b.y);
-    for (let i = 0; i < PUFF_N; i++) {
-      const p = this.pd[i];
-      this.puffs.set(i, p.x, p.y, p.z, p.size, p.col.r, p.col.g, p.col.b, 0.6, p.rot);
-    }
-    this.puffs.commit();
+    // ---- cumulonimbus (volumetric, lit by lightning) ----
+    this.cloud = new VolumeCloud({
+      min: [-32, 14.5, -24], max: [36, 46, 24], density: CB_GLSL,
+      sunDir: [0.3, 1, 0.4], sunColor: 0x6a7fae, sunIntensity: 0.55, ambTop: 0x2a3550, ambBottom: 0x0b0f18,
+      sigma: 0.7, lightStep: 0.9, steps: 64, lightSteps: 4, minStep: 0.35,
+    });
+    this.cloud.uniforms.uGlowCol.value.set(0xb8ccff);
+    s.add(this.cloud.mesh);
+    this.efield = [];
+    this.icT = 0;
 
     // ---- graupel & ice crystals inside cloud ----
     this.grains = this.addPoints(GRAUPEL_N + ICE_N, softTexture(), { blending: THREE.AdditiveBlending, depthTest: false });
@@ -143,10 +164,30 @@ export default class LightningScene extends SceneBase {
     this.mainSegN = 0;
     this.brSegN = 0;
 
-    this.addLabel('冰晶↑ 与 霰粒↓ 碰撞起电', 15, 27, 8, { worldH: 2.4 });
-    this.addLabel('正电荷区 (云顶)', -17, 39, 6, { worldH: 2.4 });
-    this.addLabel('负电荷区 (云底)', -14, 17, 7, { worldH: 2.4 });
-    this.addLabel('地面感应正电荷', 16, 2, 10, { worldH: 2.4 });
+    this.addLabel('冰晶↑ 与 霰粒↓ 碰撞起电', 15, 27, 8, { worldH: 2.4, stages: [0] });
+    this.addLabel('正电荷区 (云顶)', -17, 39, 6, { worldH: 2.4, stages: [1, 2] });
+    this.addLabel('负电荷区 (云底)', -14, 17, 7, { worldH: 2.4, stages: [1, 2] });
+    this.addLabel('地面感应正电荷', 16, 2, 10, { worldH: 2.4, stages: [2] });
+    this.addLabel('梯级先导 ↓', 9, 9, 6, { worldH: 2.2, stages: [3] });
+    this.addLabel('回击 ~30000 ℃', 9, 7, 6, { worldH: 2.2, stages: [4] });
+  }
+
+  onStage(i) {
+    // 跳到放电步骤时让电荷迅速积满
+    if (i >= 3 && this.phase === 'charge') this.charge = Math.max(this.charge, 0.93);
+  }
+
+  drawChart(ctx, w, h) {
+    const f = frame(ctx, w, h, {
+      x: [0, 240], y: [0, 400], xTicks: [], yTicks: [0, 200, 400], yFmt: (v) => `${v}`,
+      pad: { l: 30, b: 10 },
+    });
+    polyline(ctx, [[f.x0, f.Y(300)], [f.x1, f.Y(300)]], 'rgba(255,120,110,0.6)', 1, [4, 3]);
+    label(ctx, '空气击穿 (先导起始)', f.x1 - 3, f.Y(300) - 7, C.red, 'right');
+    const n = this.efield.length;
+    const pts = this.efield.map((v, i) => [f.X(240 - n + i), f.Y(v * 300)]);
+    polyline(ctx, pts, C.yellow, 2);
+    label(ctx, 'kV/m', f.x0 + 3, f.y1 + 4, C.yellow);
   }
 
   onResize(w, h, dpr) {
@@ -236,13 +277,15 @@ export default class LightningScene extends SceneBase {
     super.update(dt);
     const t = this.t;
 
-    // cloud churn
-    for (let i = 0; i < this.pd.length; i++) {
-      const p = this.pd[i];
-      this.puffs.pos[i * 3] = p.x + Math.sin(t * 0.25 + p.phase) * 0.4;
-      this.puffs.pos[i * 3 + 1] = p.y + Math.sin(t * 0.35 + p.phase) * 0.3;
+    this.cloud.uniforms.uTime.value = t;
+    // 云内闪电(云闪)：随机照亮云体
+    this.icT -= dt;
+    let icGlow = 0;
+    if (this.phase === 'charge' && this.charge > 0.45 && this.icT <= 0 && Math.random() < dt * 0.6) {
+      this.icT = 0.35;
+      this.icPos = new THREE.Vector3(rand(-8, 8), rand(22, 34), rand(-5, 5));
     }
-    this.puffs.geo.attributes.position.needsUpdate = true;
+    if (this.icT > 0) icGlow = (Math.sin(this.icT * 70) > 0 ? 1 : 0.4) * this.icT * 2.2;
 
     // graupel / ice motion + collisions
     let collisions = 0;
@@ -316,6 +359,20 @@ export default class LightningScene extends SceneBase {
 
     // ---- discharge phases ----
     this.flash = 0;
+    if (this.phase === 'charge' || this.phase === 'leader') {
+      const g = this.cloud.uniforms;
+      if (icGlow > 0) { g.uGlowPos.value.copy(this.icPos); g.uGlowRad.value = 9; }
+      g.uGlow.value = icGlow * 3 + (this.phase === 'leader' ? 0.4 : 0);
+    } else if (this.phase === 'fade') {
+      this.cloud.uniforms.uGlow.value *= 0.85;
+    }
+    // 电场记录
+    this._eT = (this._eT || 0) + dt;
+    if (this._eT > 0.1) {
+      this._eT = 0;
+      this.efield.push(this.phase === 'charge' ? this.charge : this.phase === 'leader' ? 1 : 0.1);
+      if (this.efield.length > 240) this.efield.shift();
+    }
     if (this.phase === 'leader') {
       this.pt += dt;
       const f = clamp01(this.pt / 1.1);
@@ -348,6 +405,9 @@ export default class LightningScene extends SceneBase {
       this.cloudLight.position.set(this.strikePos.x, 22, this.strikePos.z);
       this.cloudLight.intensity = 250 * I;
       this.hemi.intensity = 0.55 + I * 0.6;
+      this.cloud.uniforms.uGlowPos.value.set(this.strikePos.x * 0.4, 19, this.strikePos.z * 0.4);
+      this.cloud.uniforms.uGlowRad.value = 11;
+      this.cloud.uniforms.uGlow.value = 3.5 * I;
       this.sky.material.uniforms.uFlash.value = 0.13 * I;
       this.flash = 0.4 * I;
       if (tt > 0.9) { this.phase = 'fade'; this.pt = 0; }

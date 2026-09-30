@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { SceneBase } from './SceneBase.js';
-import { makeSky, softTexture, puffTexture, makeArrow, rand, clamp01 } from '../utils.js';
+import { makeSky, softTexture, makeArrow, rand, clamp01, farmlandTexture, makeGround, makeTrees } from '../utils.js';
+import { VolumeCloud } from '../lib/volume.js';
+import { frame, polyline, label, dot, C } from '../lib/chart.js';
 
 const CLOUD_Y = 24;       // 云中心高度
 const CLOUD_BASE = 19.5;  // 云底
@@ -9,22 +11,62 @@ const RAIN_N = 420;       // 环境雨丝
 const HERO_N = 40;        // 大雨滴
 const UPDRAFT = 1.6;      // 上升气流(演示单位)
 
-const vt = (r) => 3.2 * Math.pow(r, 0.9);              // 末速度 ~ 半径
+const vt = (r) => 3.2 * Math.pow(r, 0.9);              // 末速度 ~ 半径 (演示单位)
+/** 真实末速度 (m/s)，r 为半径 mm：斯托克斯区 → 线性区 → 大滴饱和 */
+const vtReal = (r) => (r < 0.066 ? 121 * r * r : r < 0.6 ? 8 * r : 9.65 - 10.3 * Math.exp(-1.2 * r));
+const R_CRIT = Math.pow(UPDRAFT / 3.2, 1 / 0.9);        // 末速度 = 上升气流 的临界半径
+
+const RAIN_CLOUD_GLSL = /* glsl */ `
+  float density(vec3 p) {
+    vec3 q = p - vec3(0.0, ${CLOUD_BASE.toFixed(1)}, 0.0);
+    q.y = max(q.y, 0.0);
+    float sd = sdEllipsoid(q, vec3(16.0, 15.0, 12.0));
+    sd = smin(sd, sdEllipsoid(q - vec3(-9.0, 0.0, 3.0), vec3(9.0, 9.0, 7.0)), 2.5);
+    sd = smin(sd, sdEllipsoid(q - vec3(4.0, 7.0, -2.0), vec3(9.0, 11.0, 8.0)), 3.0);
+    if (sd > 5.0 || p.y < ${CLOUD_BASE.toFixed(1)}) return 0.0;
+    vec3 w = p * 0.07 + vec3(uTime * 0.004, -uTime * 0.012, 0.0);
+    float n = shapeNoise(w);
+    float d = -sd + (n - 0.5) * 6.0;
+    if (d <= 0.0) return 0.0;
+    float dn = detailNoise(p * 0.18 + vec3(0.0, -uTime * 0.03, 0.0));
+    d = d * 0.6 - dn * 1.2 * (1.0 - saturate(d * 0.25));
+    d *= saturate((p.y - ${CLOUD_BASE.toFixed(1)}) * 1.2);
+    return clamp(d, 0.0, 3.0);
+  }
+`;
 const dropSize = (r) => 0.3 + 1.9 * Math.sqrt(r / 0.6); // 视觉尺寸(夸大)
 
 export default class RainScene extends SceneBase {
   static bloom = { strength: 0.35, radius: 0.6, threshold: 0.85 };
   static info = {
     title: '雨的形成',
-    subtitle: '碰撞并合（暖雨过程）',
-    steps: [
-      '云滴极小（约 0.01 mm），下落末速度不到 1 cm/s，上升气流轻松把它们托在云中',
-      '大小不同的云滴下落速度不同，追赶碰撞后并合成更大的水滴（碰并增长）',
-      '水滴半径长到约 1 mm 时，末速度超过上升气流——重力获胜，坠出云底',
-      '下落途中继续吞并小滴，最终以 5–9 m/s 的速度落地成雨',
-    ],
-    note: '一滴雨大约需要并吞一百万个云滴。中高纬度降水还常经历冰晶过程（Bergeron 过程）。演示中水滴尺寸被大幅夸大。',
+    subtitle: '暖云降水 · 碰撞并合',
+    note: '一滴直径 2 mm 的雨滴，大约由一百万个云滴并合而成。热带的"暖云"可以只靠碰并下雨；中高纬度的降水大多还经历冰晶过程(见"雪·冻雨·冰雹")。演示中水滴尺寸被大幅夸大。',
   };
+  static chart = { title: '水滴末速度 vs 半径 (对数坐标)', h: 160 };
+  static stages = [
+    {
+      title: '云滴太小，被上升气流托住',
+      text: '云滴半径只有约 0.01 mm，下落末速度约 1 cm/s，而积云中的上升气流有 1–5 m/s，所以云滴会一直悬浮在云里。单靠水汽凝结，云滴长大得非常慢——要长成雨滴得花上几天。',
+      cam: [16, 27, 30], target: [0, 24, 0], dur: 12,
+    },
+    {
+      title: '碰撞并合：大滴吞并小滴',
+      text: '少数稍大的云滴下落得快一些，追上并吞并下方的小云滴(碰并)。越大下落越快，扫过的空间越多，长得也越快——这是一个正反馈过程，几十分钟就能把一小部分云滴变成毛毛雨滴。',
+      cam: [9, 25, 22], target: [0, 24, 0], dur: 13,
+    },
+    {
+      title: '重力胜出：坠出云底',
+      text: '当水滴半径长到约 0.5 mm 时，末速度超过上升气流速度(图中虚线)——重力"赢了"，水滴开始下落并坠出平坦的云底。',
+      cam: [20, 17, 38], target: [0, 17, 0], dur: 11,
+    },
+    {
+      title: '落地成雨',
+      text: '雨滴在下落途中继续吞并小滴，大雨滴末速度可达 9 m/s。直径超过约 5 mm 的雨滴会被气流压扁、破碎成小雨滴，所以雨滴不会无限长大，也不是"泪滴形"，而更像个小馒头。',
+      cam: [24, 7, 36], target: [0, 6, 0], dur: 11,
+    },
+  ];
+
 
   constructor(renderer) {
     super(renderer);
@@ -41,38 +83,20 @@ export default class RainScene extends SceneBase {
     s.add(dir);
 
     // ground (gets wet over time)
-    this.groundMat = new THREE.MeshStandardMaterial({ color: 0x6d7c62, roughness: 0.95, metalness: 0 });
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(220, 48), this.groundMat);
-    ground.rotation.x = -Math.PI / 2;
+    const ground = makeGround({ radius: 220, flat: 90, hill: 14, texture: farmlandTexture({ world: 440, seed: 17 }) });
+    this.groundMat = ground.material;
     s.add(ground);
+    s.add(makeTrees(300, { radius: 80, avoid: 12, seed: 3 }));
     this.wet = 0;
 
-    // dark rain cloud
-    const PUFF_N = 240;
-    this.puffs = this.addPoints(PUFF_N, puffTexture());
-    this.pd = [];
-    const cBot = new THREE.Color(0x49525f), cTop = new THREE.Color(0xe6ebf2);
-    for (let i = 0; i < PUFF_N; i++) {
-      const a = rand(0, Math.PI * 2), rr = Math.pow(Math.random(), 0.5);
-      const rel = new THREE.Vector3(
-        Math.cos(a) * rr * 13.5,
-        rand(-1, 1) * 4.5 * (1 - rr * 0.4),
-        Math.sin(a) * rr * 9,
-      );
-      rel.y = Math.max(rel.y, -4.2);
-      const hFrac = clamp01((rel.y + 4.2) / 9);
-      this.pd.push({
-        rel, col: cBot.clone().lerp(cTop, hFrac),
-        base: rand(2.6, 5.4), rot: rand(0, Math.PI * 2), phase: rand(0, Math.PI * 2),
-      });
-    }
-    this.pd.sort((a, b) => a.rel.y - b.rel.y);
-    for (let i = 0; i < PUFF_N; i++) {
-      const p = this.pd[i];
-      this.puffs.set(i, p.rel.x, CLOUD_Y + p.rel.y, p.rel.z, p.base,
-        p.col.r, p.col.g, p.col.b, 0.5, p.rot);
-    }
-    this.puffs.commit();
+    // rain-producing cumulus (volumetric)
+    this.cloud = new VolumeCloud({
+      min: [-30, CLOUD_BASE - 0.2, -22], max: [30, CLOUD_BASE + 20, 22],
+      density: RAIN_CLOUD_GLSL,
+      sunDir: [40, 80, 20], sunIntensity: 1.2, ambTop: 0xaab6c6, ambBottom: 0x2e3540,
+      sigma: 0.55, lightStep: 0.8, steps: 64, lightSteps: 5, minStep: 0.3,
+    });
+    this.scene.add(this.cloud.mesh);
 
     // in-cloud droplets (visible through the cloud)
     this.drops = this.addPoints(DROP_N, softTexture(), { blending: THREE.AdditiveBlending, depthTest: false });
@@ -142,10 +166,11 @@ export default class RainScene extends SceneBase {
 
     this.maxR = 0.05;
 
-    this.addLabel('上升气流托住小云滴', -15, 22, 6, { worldH: 2.2 });
-    this.addLabel('碰撞并合 · 越并越大', 14, 26, 4, { worldH: 2.2 });
-    this.addLabel('重力 > 上升气流 → 下落', 13, 15, 3, { worldH: 2.2 });
-    this.addLabel('雨滴落地 ≈ 5–9 m/s', -14, 4, 8, { worldH: 2.2 });
+    this.addLabel('上升气流托住小云滴', -13, 27, 8, { worldH: 2.2, stages: [0] });
+    this.addLabel('碰撞并合 · 越并越大', 10, 28, 6, { worldH: 2.2, stages: [1] });
+    this.addLabel('重力 > 上升气流 → 下落', 13, 16, 3, { worldH: 2.2, stages: [2] });
+    this.addLabel('平坦云底', -16, CLOUD_BASE, 8, { worldH: 2, stages: [2] });
+    this.addLabel('雨滴落地 ≈ 5–9 m/s', -12, 4, 8, { worldH: 2.2, stages: [3] });
   }
 
   _newDroplet() {
@@ -172,13 +197,7 @@ export default class RainScene extends SceneBase {
     super.update(dt);
     const t = this.t;
 
-    // cloud churn
-    for (let i = 0; i < this.pd.length; i++) {
-      const p = this.pd[i];
-      this.puffs.pos[i * 3] = p.rel.x + Math.sin(t * 0.3 + p.phase) * 0.35;
-      this.puffs.pos[i * 3 + 1] = CLOUD_Y + p.rel.y + Math.sin(t * 0.45 + p.phase) * 0.3;
-    }
-    this.puffs.geo.attributes.position.needsUpdate = true;
+    this.cloud.uniforms.uTime.value = t;
 
     // arrows
     for (const a of this.arrows) {
@@ -302,7 +321,7 @@ export default class RainScene extends SceneBase {
     if (this.splash.instanceColor) this.splash.instanceColor.needsUpdate = true;
 
     // wet ground
-    const wc = new THREE.Color(0x6d7c62).lerp(new THREE.Color(0x545f55), this.wet);
+    const wc = new THREE.Color(0xffffff).lerp(new THREE.Color(0x8a939a), this.wet);
     this.groundMat.color.copy(wc);
     this.groundMat.roughness = 0.95 - this.wet * 0.55;
     this.groundMat.metalness = this.wet * 0.25;
@@ -324,6 +343,28 @@ export default class RainScene extends SceneBase {
     );
     this.splash.setMatrixAt(slot, this._m4);
     this.splash.setColorAt(slot, new THREE.Color(bright, bright, bright));
+  }
+
+  drawChart(ctx, w, h) {
+    const lx = (r) => Math.log10(r);
+    const f = frame(ctx, w, h, {
+      x: [lx(0.005), lx(3)], y: [0, 10], xTicks: [lx(0.01), lx(0.1), lx(1)], yTicks: [0, 5, 10],
+      xFmt: (v) => `${+(10 ** v).toFixed(2)}mm`, yFmt: (v) => `${v}`, pad: { l: 26, b: 18 },
+    });
+    const { X, Y } = f;
+    const pts = [];
+    for (let e = -2.3; e <= 0.48; e += 0.02) pts.push([X(e), Y(vtReal(10 ** e))]);
+    polyline(ctx, pts, C.cyan, 2);
+    const up = vtReal(R_CRIT);
+    polyline(ctx, [[f.x0, Y(up)], [f.x1, Y(up)]], C.orange, 1.4, [4, 3]);
+    label(ctx, `上升气流 ≈ ${up.toFixed(1)} m/s`, f.x0 + 4, Y(up) - 8, C.orange);
+    label(ctx, '悬浮', X(lx(0.012)), Y(up) + 10, C.dim);
+    label(ctx, '下落 ↓', X(lx(1.2)), Y(up) + 10, C.dim);
+    label(ctx, 'm/s', f.x0 + 3, f.y1 + 4, C.cyan);
+    for (const p of this.dd) {
+      const r = Math.max(0.006, p.r);
+      dot(ctx, X(lx(r)), Y(vtReal(r)), 2, 'rgba(255,255,255,0.75)');
+    }
   }
 
   getStatus() {
